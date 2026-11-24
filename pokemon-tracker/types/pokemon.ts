@@ -29,6 +29,7 @@ export type PokemonCard = {
   number: string;
   set: { id?: string; name: string; series?: string; printedTotal?: number };
   images: { small: string; large: string };
+  tcgdexId?: string;
   rarity?: string;
   supertype?: string;
   subtypes?: string[];
@@ -40,7 +41,7 @@ export type PokemonCard = {
   resistances?: PokemonCardModifier[];
   retreatCost?: string[];
   convertedRetreatCost?: number;
-  dataSource?: 'tcgdex';
+  dataSource?: 'tcgdex' | 'justtcg';
   tcgplayer?: {
     url?: string;
     updatedAt?: string;

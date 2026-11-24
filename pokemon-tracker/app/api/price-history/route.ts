@@ -19,6 +19,7 @@ type JustTcgVariant = {
 };
 
 type JustTcgCard = {
+  id?: unknown;
   name?: unknown;
   set_name?: unknown;
   number?: unknown;
@@ -48,12 +49,13 @@ function asFiniteNumber(value: unknown) {
 
 export async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
+  const cardId = searchParams.get('cardId')?.trim();
   const name = searchParams.get('name')?.trim();
   const setName = searchParams.get('set')?.trim();
   const number = searchParams.get('number')?.trim();
   const range = searchParams.get('range');
 
-  if (!name || !setName || !number || !isTimeRange(range)) {
+  if ((!cardId && (!name || !setName || !number)) || !isTimeRange(range)) {
     return NextResponse.json({ error: 'Chybí údaje karty nebo je zvolené neplatné období.' }, { status: 400 });
   }
 
@@ -66,20 +68,22 @@ export async function GET(request: NextRequest) {
   }
 
   let tcgplayerProductId: string | null = null;
-  try {
-    tcgplayerProductId = await findTcgplayerProductId(name, setName, number);
-  } catch {
-    console.error('TCGplayer product lookup failed; falling back to JustTCG name search.');
+  if (!cardId) {
+    try {
+      tcgplayerProductId = await findTcgplayerProductId(name ?? '', setName ?? '', number ?? '');
+    } catch {
+      console.error('TCGplayer product lookup failed; falling back to JustTCG name search.');
+    }
   }
 
   let payload: unknown;
   let matchedCard: JustTcgCard | undefined;
-  const searchNames = normalizeJustTcgSearchName(name)
+  const searchNames = normalizeJustTcgSearchName(name ?? '')
     .split(/\s+/)
     .filter((term) => term.length >= 3);
-  const searchTerms: Array<string | null> = tcgplayerProductId
+  const searchTerms: Array<string | null> = cardId || tcgplayerProductId
     ? [null]
-    : Array.from(new Set([normalizeJustTcgSearchName(name), ...searchNames])).slice(0, 3);
+    : Array.from(new Set([normalizeJustTcgSearchName(name ?? ''), ...searchNames])).slice(0, 3);
 
   try {
     for (const searchTerm of searchTerms) {
@@ -88,11 +92,13 @@ export async function GET(request: NextRequest) {
       url.searchParams.set('condition', 'NM');
       url.searchParams.set('priceHistoryDuration', '1y');
       url.searchParams.set('limit', '20');
-      if (tcgplayerProductId) {
+      if (cardId) {
+        url.searchParams.set('cardId', cardId);
+      } else if (tcgplayerProductId) {
         url.searchParams.set('tcgplayerId', tcgplayerProductId);
       } else {
         url.searchParams.set('q', searchTerm ?? '');
-        url.searchParams.set('number', number);
+        url.searchParams.set('number', number ?? '');
       }
 
       const upstreamResponse = await fetch(url, {
@@ -127,10 +133,12 @@ export async function GET(request: NextRequest) {
       }
 
       const cards = payload.data as JustTcgCard[];
-      matchedCard = tcgplayerProductId
+      matchedCard = cardId
+        ? cards.find((card) => String(card.id ?? '') === cardId)
+        : tcgplayerProductId
         ? cards.find((card) => String(card.tcgplayerId ?? '') === tcgplayerProductId)
-          ?? findMatchingJustTcgCard(cards, name, setName, number)
-        : findMatchingJustTcgCard(cards, name, setName, number);
+          ?? findMatchingJustTcgCard(cards, name ?? '', setName ?? '', number ?? '')
+        : findMatchingJustTcgCard(cards, name ?? '', setName ?? '', number ?? '');
       if (matchedCard) break;
     }
   } catch {

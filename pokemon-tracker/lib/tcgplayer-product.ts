@@ -127,7 +127,10 @@ async function readApiResponse(response: Response) {
   return payload as TcgplayerResponse;
 }
 
-async function searchProducts(token: string, searchTerm: string, setName: string) {
+async function searchProducts(token: string, searchTerm: string, setName?: string) {
+  const filters = [{ name: 'ProductName', values: [searchTerm] }];
+  if (setName) filters.push({ name: 'SetName', values: [setName] });
+
   let response: Response;
   try {
     response = await fetch(`${apiBase}/catalog/categories/3/search`, {
@@ -139,10 +142,7 @@ async function searchProducts(token: string, searchTerm: string, setName: string
       body: JSON.stringify({
         limit: 50,
         offset: 0,
-        filters: [
-          { name: 'ProductName', values: [searchTerm] },
-          { name: 'SetName', values: [setName] },
-        ],
+        filters,
       }),
       cache: 'no-store',
     });
@@ -173,20 +173,18 @@ async function getProducts(token: string, ids: number[]) {
 
 function findProduct(products: TcgplayerProduct[], name: string, number: string) {
   const requestedNumber = normalizeCardNumber(number);
+  const normalizedName = normalize(name);
+  const namedProducts = (candidates: TcgplayerProduct[]) => candidates.filter((product) => {
+    const productName = normalize(asString(product.name));
+    return productName.includes(normalizedName) || normalizedName.includes(productName);
+  });
   const numberedProducts = products.filter((product) => {
     const tokens = asString(product.name).toLowerCase().match(/[a-z0-9]+/g) ?? [];
     return tokens.some((token) => normalizeCardNumber(token) === requestedNumber);
   });
 
-  if (numberedProducts.length === 1) return numberedProducts[0];
-
-  const normalizedName = normalize(name);
-  const namedProducts = (numberedProducts.length ? numberedProducts : products).filter((product) => {
-    const productName = normalize(asString(product.name));
-    return productName.includes(normalizedName) || normalizedName.includes(productName);
-  });
-  if (namedProducts.length === 1) return namedProducts[0];
-  if (!numberedProducts.length && products.length === 1) return products[0];
+  const candidates = namedProducts(numberedProducts.length ? numberedProducts : products);
+  if (candidates.length === 1) return candidates[0];
   return undefined;
 }
 
@@ -206,17 +204,19 @@ export async function findTcgplayerProductId(name: string, setName: string, numb
   ])).slice(0, 3);
 
   for (const searchTerm of searchTerms) {
-    const productIds = await searchProducts(token, searchTerm, setName);
-    if (!productIds.length) continue;
+    for (const searchSetName of [setName, undefined]) {
+      const productIds = await searchProducts(token, searchTerm, searchSetName);
+      if (!productIds.length) continue;
 
-    const products = await getProducts(token, productIds);
-    const product = findProduct(products, name, number);
-    const productId = product?.productId;
-    if (typeof productId !== 'number' && typeof productId !== 'string') continue;
+      const products = await getProducts(token, productIds);
+      const product = findProduct(products, name, number);
+      const productId = product?.productId;
+      if (typeof productId !== 'number' && typeof productId !== 'string') continue;
 
-    const result = String(productId);
-    productLookupCache.set(cacheKey, { productId: result, expiresAt: Date.now() + 86_400_000 });
-    return result;
+      const result = String(productId);
+      productLookupCache.set(cacheKey, { productId: result, expiresAt: Date.now() + 86_400_000 });
+      return result;
+    }
   }
 
   return null;

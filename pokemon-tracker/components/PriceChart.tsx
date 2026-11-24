@@ -50,11 +50,13 @@ export function PriceChart({
   name,
   setName,
   number,
+  cardId,
   productUrl,
 }: {
   name: string;
   setName: string;
   number: string;
+  cardId?: string;
   productUrl?: string;
 }) {
   const [range, setRange] = useState<TimeRange>('1Y');
@@ -67,6 +69,7 @@ export function PriceChart({
   useEffect(() => {
     const controller = new AbortController();
     const query = new URLSearchParams({ name, set: setName, number, range });
+    if (cardId) query.set('cardId', cardId);
 
     async function loadHistory() {
       setLoading(true);
@@ -103,7 +106,7 @@ export function PriceChart({
 
     void loadHistory();
     return () => controller.abort();
-  }, [name, number, range, setName]);
+  }, [cardId, name, number, range, setName]);
 
   const selectedVariant = history?.variants.find((variant) => variant.id === selectedVariantId)
     ?? history?.variants[0];

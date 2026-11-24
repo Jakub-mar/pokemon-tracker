@@ -31,6 +31,174 @@ type TcgDexCardDetails = {
   retreat?: number;
 };
 
+type TcgDexCardSummary = {
+  id: string;
+  localId: string;
+  name: string;
+};
+
+type TcgDexSetSummary = {
+  id: string;
+  name: string;
+  cardCount?: { official?: number };
+};
+
+type JustTcgGameplayFacts = {
+  category?: string;
+  rarity?: string;
+  hp?: number;
+  types?: string[];
+  stage?: string;
+  weaknesses?: PokemonCardModifier[];
+  resistances?: PokemonCardModifier[];
+  retreat?: number;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function readStringArray(value: unknown) {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+    ? value
+    : undefined;
+}
+
+function readModifiers(value: unknown): PokemonCardModifier[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+
+  return value.flatMap((modifier) => {
+    if (!isRecord(modifier) || typeof modifier.type !== 'string') return [];
+    return [{
+      type: modifier.type,
+      value: typeof modifier.value === 'string' ? modifier.value : undefined,
+    }];
+  });
+}
+
+function readJustTcgGameplay(payload: unknown): JustTcgGameplayFacts | undefined {
+  if (!isRecord(payload) || !isRecord(payload.data) || !isRecord(payload.data.gameplay)) {
+    return undefined;
+  }
+
+  const facts = payload.data.gameplay.facts;
+  if (!isRecord(facts)) return undefined;
+
+  return {
+    category: typeof facts.category === 'string' ? facts.category : undefined,
+    rarity: typeof facts.rarity === 'string' ? facts.rarity : undefined,
+    hp: typeof facts.hp === 'number' ? facts.hp : undefined,
+    types: readStringArray(facts.types),
+    stage: typeof facts.stage === 'string' ? facts.stage : undefined,
+    weaknesses: readModifiers(facts.weaknesses),
+    resistances: readModifiers(facts.resistances),
+    retreat: typeof facts.retreat === 'number' ? facts.retreat : undefined,
+  };
+}
+
+async function loadJustTcgGameplay(cardId: string) {
+  const apiKey = process.env.JUSTTCG_API_KEY?.trim();
+  if (!apiKey) return undefined;
+
+  const url = new URL(`https://api.justtcg.com/v2/cards/${encodeURIComponent(cardId)}`);
+  url.searchParams.set('include', 'gameplay');
+  const response = await fetch(url, {
+    headers: { 'x-api-key': apiKey },
+    next: { revalidate: 3600 },
+  });
+  if (!response.ok) {
+    throw new Error(`JustTCG gameplay lookup failed (${response.status}).`);
+  }
+
+  return readJustTcgGameplay(await response.json());
+}
+
+function applyJustTcgGameplay(card: PokemonCardData, facts: JustTcgGameplayFacts): PokemonCardData {
+  return {
+    ...card,
+    rarity: facts.rarity ?? card.rarity,
+    supertype: facts.category === 'Pokemon' ? 'Pokémon' : facts.category ?? card.supertype,
+    stage: facts.stage ?? card.stage,
+    hp: facts.hp ?? card.hp,
+    types: facts.types ?? card.types,
+    weaknesses: facts.weaknesses ?? card.weaknesses,
+    resistances: facts.resistances ?? card.resistances,
+    convertedRetreatCost: facts.retreat ?? card.convertedRetreatCost,
+  };
+}
+
+function hasGameplayDetails(card: PokemonCardData) {
+  return card.hp != null
+    || Boolean(card.types?.length)
+    || Boolean(card.stage)
+    || Boolean(card.attacks?.length)
+    || Boolean(card.weaknesses?.length)
+    || Boolean(card.resistances?.length)
+    || card.convertedRetreatCost != null;
+}
+
+function normalizeCardLookupText(value: string) {
+  return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function normalizeCardLookupNumber(value: string) {
+  return normalizeCardLookupText(value.split('/')[0]).replace(/\s/g, '').replace(/^0+(?=\d)/, '');
+}
+
+async function findTcgDexCardId(card: PokemonCardData) {
+  const cardsUrl = new URL('https://api.tcgdex.net/v2/en/cards');
+  cardsUrl.searchParams.set('name', card.name);
+  const [cardsResponse, setsResponse] = await Promise.all([
+    fetch(cardsUrl, { next: { revalidate: 3600 } }),
+    fetch('https://api.tcgdex.net/v2/en/sets', { next: { revalidate: 3600 } }),
+  ]);
+  if (!cardsResponse.ok || !setsResponse.ok) {
+    throw new Error('TCGdex card lookup failed.');
+  }
+
+  const [cards, sets]: [TcgDexCardSummary[], TcgDexSetSummary[]] = await Promise.all([
+    cardsResponse.json(),
+    setsResponse.json(),
+  ]);
+  const setsById = new Map(sets.map((set) => [set.id, set]));
+  const requestedName = normalizeCardLookupText(card.name);
+  const [requestedNumber, requestedDenominator] = card.number.split('/');
+  const numberMatches = cards.filter((candidate) => {
+    if (
+      normalizeCardLookupText(candidate.name) !== requestedName
+      || normalizeCardLookupNumber(candidate.localId) !== normalizeCardLookupNumber(requestedNumber)
+    ) {
+      return false;
+    }
+
+    const setId = candidate.id.slice(0, -(candidate.localId.length + 1));
+    const printedTotal = setsById.get(setId)?.cardCount?.official;
+    return !requestedDenominator
+      || !printedTotal
+      || normalizeCardLookupNumber(String(printedTotal)) === normalizeCardLookupNumber(requestedDenominator);
+  });
+  const scoredCandidates = numberMatches.map((candidate) => {
+    const setId = candidate.id.slice(0, -(candidate.localId.length + 1));
+    const setName = normalizeCardLookupText(setsById.get(setId)?.name ?? '');
+    const requestedSetName = normalizeCardLookupText(card.set.name);
+    const setTerms = requestedSetName.split(/\s+/).filter(Boolean);
+    const setNameTerms = new Set(setName.split(/\s+/));
+    const overlap = setTerms.filter((term) => setNameTerms.has(term)).length;
+    const exactSetMatch = setName === requestedSetName;
+
+    return {
+      id: candidate.id,
+      score: exactSetMatch ? setTerms.length + 10 : overlap,
+    };
+  });
+  if (scoredCandidates.length === 1) return scoredCandidates[0].id;
+
+  const bestScore = Math.max(0, ...scoredCandidates.map((candidate) => candidate.score));
+  const bestCandidates = scoredCandidates.filter((candidate) => candidate.score === bestScore);
+  return bestScore > 0 && bestCandidates.length === 1 ? bestCandidates[0].id : undefined;
+}
+
 const variantLabels: Record<string, string> = {
   normal: 'Normal',
   holofoil: 'Holo',
@@ -114,41 +282,58 @@ export default async function CardDetailPage({ params, searchParams }: PageProps
     );
   }
 
-  let detailsLoadError = false;
-  if (card.dataSource === 'tcgdex') {
+  let tcgdexCardId = card.tcgdexId ?? (card.dataSource === 'tcgdex' ? card.id : undefined);
+  if (!tcgdexCardId && card.dataSource === 'justtcg') {
     try {
-      const response = await fetch(`https://api.tcgdex.net/v2/en/cards/${encodeURIComponent(card.id)}`, {
+      tcgdexCardId = await findTcgDexCardId(card);
+    } catch (error) {
+      console.error(`TCGdex card lookup failed for ${card.id}:`, error);
+    }
+  }
+
+  if (tcgdexCardId) {
+    try {
+      const response = await fetch(`https://api.tcgdex.net/v2/en/cards/${encodeURIComponent(tcgdexCardId)}`, {
         next: { revalidate: 3600 },
       });
 
       if (!response.ok) {
-        detailsLoadError = true;
+        console.error(`TCGdex card details request failed for ${tcgdexCardId} (${response.status}).`);
       } else {
         const details: TcgDexCardDetails = await response.json();
         card = {
           ...card,
-          rarity: details.rarity ?? card.rarity,
-          supertype: details.category === 'Pokemon' ? 'Pokémon' : details.category,
-          stage: details.stage,
-          hp: details.hp,
-          types: details.types,
+          rarity: details.rarity && details.rarity !== 'None' ? details.rarity : card.rarity,
+          supertype: details.category === 'Pokemon' ? 'Pokémon' : details.category ?? card.supertype,
+          stage: details.stage ?? card.stage,
+          hp: details.hp ?? card.hp,
+          types: details.types ?? card.types,
           attacks: details.attacks?.map((attack): PokemonCardAttack => ({
             name: attack.name,
             cost: attack.cost,
             damage: attack.damage,
             text: attack.effect,
-          })),
-          weaknesses: details.weaknesses,
-          resistances: details.resistances,
-          convertedRetreatCost: details.retreat,
+          })) ?? card.attacks,
+          weaknesses: details.weaknesses ?? card.weaknesses,
+          resistances: details.resistances ?? card.resistances,
+          convertedRetreatCost: details.retreat ?? card.convertedRetreatCost,
         };
       }
     } catch (error) {
-      console.error(`TCGdex card details request failed for ${card.id}:`, error);
-      detailsLoadError = true;
+      console.error(`TCGdex card details request failed for ${tcgdexCardId}:`, error);
     }
   }
 
+  if (card.dataSource === 'justtcg' && !hasGameplayDetails(card)) {
+    try {
+      const gameplay = await loadJustTcgGameplay(card.id);
+      if (gameplay) card = applyJustTcgGameplay(card, gameplay);
+    } catch (error) {
+      console.error(`JustTCG gameplay lookup failed for ${card.id}:`, error);
+    }
+  }
+
+  const detailsLoadError = !hasGameplayDetails(card);
   const displayedNumber = card.number.includes('/')
     ? card.number
     : card.set.printedTotal
@@ -241,7 +426,7 @@ export default async function CardDetailPage({ params, searchParams }: PageProps
             </p>
             {detailsLoadError && (
               <p className="mt-2 text-xs text-amber-300">
-                Některé údaje se nepodařilo načíst ze záložní databáze karet.
+                Herní údaje pro toto vydání se nepodařilo dohledat v dostupných zdrojích.
               </p>
             )}
           </section>
@@ -279,6 +464,7 @@ export default async function CardDetailPage({ params, searchParams }: PageProps
               name={card.name}
               setName={card.set.name}
               number={card.number}
+              cardId={card.dataSource === 'justtcg' ? card.id : undefined}
               productUrl={card.tcgplayer?.url}
             />
           </div>

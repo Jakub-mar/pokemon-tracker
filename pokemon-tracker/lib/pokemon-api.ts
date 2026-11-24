@@ -33,16 +33,35 @@ const charizardExFallback: PokemonCard = {
   },
 };
 
-export async function searchPokemonCards(query: string): Promise<PokemonCard[]> {
-  const response = await fetch(`/api/cards?query=${encodeURIComponent(query)}`);
+export type PokemonCardSearchPage = {
+  cards: PokemonCard[];
+  hasMore: boolean;
+  nextOffset: number | null;
+};
+
+export async function searchPokemonCards(query: string, offset = 0): Promise<PokemonCardSearchPage> {
+  const params = new URLSearchParams({ query, offset: String(offset) });
+  const response = await fetch(`/api/cards?${params}`);
 
   if (!response.ok) {
     throw new Error('Vyhledávání se nepodařilo.');
   }
 
-  const cards = await response.json();
+  const result: unknown = await response.json();
+  if (
+    !result
+    || typeof result !== 'object'
+    || !('cards' in result)
+    || !Array.isArray(result.cards)
+    || !('hasMore' in result)
+    || typeof result.hasMore !== 'boolean'
+    || !('nextOffset' in result)
+    || (result.nextOffset !== null && typeof result.nextOffset !== 'number')
+  ) {
+    throw new Error('Vyhledávání vrátilo neplatné výsledky.');
+  }
 
-  return cards;
+  return result as PokemonCardSearchPage;
 }
 
 export function getFallbackCards(query: string): PokemonCard[] {

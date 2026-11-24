@@ -43,6 +43,9 @@ export function PokemonCard({ card }: PokemonCardProps) {
         {card.dataSource === 'tcgdex' && (
           <p className="mt-1 text-xs text-slate-500">Záložní data TCGdex · ceny nemusí být dostupné</p>
         )}
+        {card.dataSource === 'justtcg' && (
+          <p className="mt-1 text-xs text-slate-500">Data karty a ceny: JustTCG</p>
+        )}
         <h3 className="mt-1 text-lg font-bold">
           {card.name} <span className="text-slate-500">#{card.number}</span>
         </h3>
