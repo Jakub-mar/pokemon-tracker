@@ -18,6 +18,8 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 ## Účty
 
+Uživatelé, relace a sbírky jsou ukládány do PostgreSQL přes `DATABASE_URL`. Lokální soubory `data/users.json` a `data/sessions.json` slouží pouze jako zdroj při jednorázové migraci.
+
 Registrovaný uživatel může po přihlášení otevřít **Moje konto** a změnit zobrazované jméno nebo heslo. Přihlašovací relace je uložena v HttpOnly cookie; při odhlášení se zneplatní na serveru. Pro lokální běh se relace ukládají do `data/sessions.json`, který se do Gitu nepřidává.
 Při nasazení na více instancí nebo serverless platformu je potřeba uživatele i relace přesunout do sdíleného databázového úložiště.
 

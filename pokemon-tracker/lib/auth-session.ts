@@ -6,6 +6,22 @@ import type { AppUser } from '@/types/user';
 const STORAGE_KEY = 'pokemon-tracker-user';
 const AUTH_CHANGE_EVENT = 'pokemon-tracker-auth-change';
 
+function repairDisplayName(user: AppUser): AppUser {
+  if (!/[ÃÄÅÂâ�]/.test(user.displayName)) {
+    return {
+      ...user,
+      displayName: user.displayName.normalize('NFC'),
+    };
+  }
+
+  const repaired = Buffer.from(user.displayName, 'latin1').toString('utf8');
+  if (repaired.includes('\uFFFD')) return user;
+  return {
+    ...user,
+    displayName: repaired.normalize('NFC'),
+  };
+}
+
 function notifyAuthChange() {
   window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
 }
@@ -15,7 +31,7 @@ export function saveAuthUser(user: AppUser) {
     return;
   }
 
-  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(repairDisplayName(user)));
   notifyAuthChange();
 }
 
@@ -26,7 +42,8 @@ export function readAuthUser(): AppUser | null {
 
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as AppUser) : null;
+    const user = raw ? (JSON.parse(raw) as AppUser) : null;
+    return user ? repairDisplayName(user) : null;
   } catch {
     return null;
   }

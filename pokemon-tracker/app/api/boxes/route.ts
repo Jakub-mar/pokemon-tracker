@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getBoxProductSuffix, getBoxSetQuery } from '@/lib/box-api';
+import { findTcgplayerBoxMarketPrice, TcgplayerApiError } from '@/lib/tcgplayer-product';
+import { readJustTcgCache, writeJustTcgCache } from '@/lib/justtcg-cache';
 import type { PokemonBox } from '@/types/box';
 
 function normalizeText(value: string) {
@@ -118,7 +120,42 @@ export async function GET(request: NextRequest) {
         };
       });
 
-    return NextResponse.json(boxes.length ? boxes : getFallbackBoxes(query));
+    const enrichedBoxes = await Promise.all(boxes.slice(0, 10).map(async (box): Promise<PokemonBox> => {
+      const cacheValue = { name: box.name, setName: box.set?.name ?? '' };
+      const cached = await readJustTcgCache<PokemonBox>(
+        'tcgplayer-box-price',
+        cacheValue,
+        24 * 60 * 60,
+      );
+      if (cached?.marketPrice !== undefined) return cached;
+
+      try {
+        const price = await findTcgplayerBoxMarketPrice(
+          box.name,
+          box.set?.name ?? box.name,
+        );
+        if (!price || price.marketPrice === null) return box;
+
+        const enriched: PokemonBox = {
+          ...box,
+          marketPrice: price.marketPrice,
+          marketPriceSource: 'TCGplayer',
+          marketPriceUrl: `https://www.tcgplayer.com/product/${price.productId}`,
+          marketPriceUpdatedAt: new Date().toISOString(),
+        };
+        await writeJustTcgCache('tcgplayer-box-price', cacheValue, enriched);
+        return enriched;
+      } catch (error) {
+        if (!(error instanceof TcgplayerApiError)) {
+          console.error('TCGplayer box price lookup failed.', error);
+        }
+        return box;
+      }
+    }));
+
+    const enrichedById = new Map(enrichedBoxes.map((box) => [box.id, box]));
+    const finalBoxes = boxes.map((box) => enrichedById.get(box.id) ?? box);
+    return NextResponse.json(finalBoxes.length ? finalBoxes : getFallbackBoxes(query));
   } catch {
     return NextResponse.json(getFallbackBoxes(query), { status: 200 });
   }

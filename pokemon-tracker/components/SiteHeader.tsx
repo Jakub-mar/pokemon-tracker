@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { clearAuthUser, useAuthUser } from '@/lib/auth-session';
+import { resetSearchState } from '@/lib/search-state';
 
 export function SiteHeader() {
   const user = useAuthUser();
@@ -28,7 +29,12 @@ export function SiteHeader() {
 
   return (
     <header className="sticky top-0 z-50 flex items-center justify-between border-b border-slate-800 bg-slate-900/50 px-6 py-4 backdrop-blur">
-      <Link href="/" aria-label="PokéTracker – domovská stránka" className="flex items-center gap-3">
+      <Link
+        href="/"
+        onClick={resetSearchState}
+        aria-label="PokéTracker – domovská stránka"
+        className="flex items-center gap-3"
+      >
         <span className="text-2xl">⚡</span>
         <span className="text-xl font-bold tracking-wider text-yellow-400">PokéTracker</span>
       </Link>

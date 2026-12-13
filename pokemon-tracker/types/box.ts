@@ -24,4 +24,8 @@ export type PokemonBox = {
     symbol?: string;
     product?: string;
   };
+  marketPrice?: number | null;
+  marketPriceSource?: 'TCGplayer';
+  marketPriceUrl?: string;
+  marketPriceUpdatedAt?: string;
 };

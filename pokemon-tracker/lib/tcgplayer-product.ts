@@ -8,6 +8,23 @@ type TcgplayerResponse = {
   results?: unknown;
 };
 
+type TcgplayerPriceResult = {
+  productId?: unknown;
+  lowPrice?: unknown;
+  midPrice?: unknown;
+  highPrice?: unknown;
+  marketPrice?: unknown;
+  directLowPrice?: unknown;
+};
+
+export type TcgplayerMarketPrice = {
+  productId: string;
+  marketPrice: number | null;
+  lowPrice: number | null;
+  midPrice: number | null;
+  highPrice: number | null;
+};
+
 type TcgplayerCredentials = {
   publicKey: string;
   privateKey: string;
@@ -220,4 +237,79 @@ export async function findTcgplayerProductId(name: string, setName: string, numb
   }
 
   return null;
+}
+
+function findBoxProduct(products: TcgplayerProduct[], name: string, setName: string) {
+  const normalizedName = normalize(name);
+  const normalizedSet = normalize(setName);
+  const exact = products.find((product) => {
+    const productName = normalize(asString(product.name));
+    return productName === normalizedName
+      || (normalizedSet && productName.includes(normalizedSet) && productName.includes(normalizedName));
+  });
+  if (exact) return exact;
+
+  return products.find((product) => {
+    const productName = normalize(asString(product.name));
+    return productName.includes(normalizedName) || normalizedName.includes(productName);
+  });
+}
+
+function asPrice(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+export async function findTcgplayerBoxMarketPrice(name: string, setName: string): Promise<TcgplayerMarketPrice | null> {
+  const credentials = getCredentials();
+  if (!credentials) return null;
+
+  const cacheKey = `box:${normalize(name)}:${normalize(setName)}`;
+  const cachedProduct = productLookupCache.get(cacheKey);
+  let productId = cachedProduct && cachedProduct.expiresAt > Date.now()
+    ? cachedProduct.productId
+    : null;
+
+  if (!productId) {
+    const token = await getAccessToken(credentials);
+    const searchTerms = Array.from(new Set([name, setName])).filter(Boolean).slice(0, 2);
+
+    for (const searchTerm of searchTerms) {
+      const productIds = await searchProducts(token, searchTerm, setName);
+      if (!productIds.length) continue;
+      const products = await getProducts(token, productIds);
+      const product = findBoxProduct(products, name, setName);
+      const resolvedId = product?.productId;
+      if (typeof resolvedId === 'number' || typeof resolvedId === 'string') {
+        productId = String(resolvedId);
+        productLookupCache.set(cacheKey, { productId, expiresAt: Date.now() + 86_400_000 });
+        break;
+      }
+    }
+  }
+
+  if (!productId) return null;
+
+  const token = await getAccessToken(credentials);
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}/pricing/product/${productId}`, {
+      headers: { Authorization: `bearer ${token}` },
+      cache: 'no-store',
+    });
+  } catch {
+    throw new TcgplayerApiError('TCGplayer cenová služba se nepodařila kontaktovat.');
+  }
+
+  const payload = await readApiResponse(response);
+  const results = Array.isArray(payload.results) ? payload.results as TcgplayerPriceResult[] : [];
+  const result = results.find((item) => String(item.productId ?? productId) === productId);
+  if (!result) return null;
+
+  return {
+    productId,
+    marketPrice: asPrice(result.marketPrice),
+    lowPrice: asPrice(result.lowPrice),
+    midPrice: asPrice(result.midPrice),
+    highPrice: asPrice(result.highPrice),
+  };
 }

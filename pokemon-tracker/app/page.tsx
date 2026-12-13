@@ -8,36 +8,36 @@ import { SearchForm } from '@/components/SearchForm';
 import { SiteHeader } from '@/components/SiteHeader';
 import { getFallbackBoxes, searchPokemonBoxes } from '@/lib/box-api';
 import { getFallbackCards, searchPokemonCards, type PokemonCardSearchPage } from '@/lib/pokemon-api';
-import type { PokemonBox } from '@/types/box';
-import type { PokemonCard as PokemonCardData } from '@/types/pokemon';
+import { updateSearchState, useSearchState } from '@/lib/search-state';
 
 export default function Home() {
-  const [search, setSearch] = useState('');
-  const [cards, setCards] = useState<PokemonCardData[]>([]);
-  const [boxes, setBoxes] = useState<PokemonBox[]>([]);
+  const { search, cards, boxes, activeCardQuery, nextCardOffset, error } = useSearchState();
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingMoreCards, setIsLoadingMoreCards] = useState(false);
-  const [activeCardQuery, setActiveCardQuery] = useState('');
-  const [nextCardOffset, setNextCardOffset] = useState<number | null>(null);
-  const [error, setError] = useState('');
 
   async function searchCards(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const query = search.trim();
 
     if (!query) {
-      setCards([]);
-      setBoxes([]);
-      setActiveCardQuery('');
-      setNextCardOffset(null);
-      setError('Zadej název karty, Pokémona nebo boxu.');
+      updateSearchState((current) => ({
+        ...current,
+        cards: [],
+        boxes: [],
+        activeCardQuery: '',
+        nextCardOffset: null,
+        error: 'Zadej název karty, Pokémona nebo boxu.',
+      }));
       return;
     }
 
     setIsLoading(true);
-    setError('');
-    setActiveCardQuery(query);
-    setNextCardOffset(null);
+    updateSearchState((current) => ({
+      ...current,
+      error: '',
+      activeCardQuery: query,
+      nextCardOffset: null,
+    }));
 
     const [cardResult, boxResult] = await Promise.allSettled([
       searchPokemonCards(query),
@@ -47,23 +47,27 @@ export default function Home() {
       cardResult.status === 'fulfilled' ? cardResult.value.cards : getFallbackCards(query);
     const boxResults =
       boxResult.status === 'fulfilled' ? boxResult.value : getFallbackBoxes(query);
-    setCards(cardResults);
-    setBoxes(boxResults);
-    setNextCardOffset(
-      cardResult.status === 'fulfilled' ? cardResult.value.nextOffset : null,
-    );
 
+    let searchError = '';
     if (cardResult.status === 'rejected') {
-      setError('Databáze karet je teď dočasně nedostupná. Zobrazené výsledky mohou být neúplné; zkus to prosím za chvíli znovu.');
+      searchError = 'Databáze karet je teď dočasně nedostupná. Zobrazené výsledky mohou být neúplné; zkus to prosím za chvíli znovu.';
     } else if (
       !cardResults.length
       && !boxResults.length
       && !(cardResult.status === 'fulfilled' && cardResult.value.hasMore)
     ) {
-      setError(`Pro „${query}“ jsme žádnou kartu ani box nenašli.`);
+      searchError = `Pro „${query}“ jsme žádnou kartu ani box nenašli.`;
     } else if (boxResult.status === 'rejected') {
-      setError('Boxy se teď nepodařilo načíst. Zobrazené výsledky mohou být neúplné; zkus to prosím za chvíli znovu.');
+      searchError = 'Boxy se teď nepodařilo načíst. Zobrazené výsledky mohou být neúplné; zkus to prosím za chvíli znovu.';
     }
+    updateSearchState((current) => ({
+      ...current,
+      search: query,
+      cards: cardResults,
+      boxes: boxResults,
+      nextCardOffset: cardResult.status === 'fulfilled' ? cardResult.value.nextOffset : null,
+      error: searchError,
+    }));
     setIsLoading(false);
   }
 
@@ -71,13 +75,19 @@ export default function Home() {
     if (isLoadingMoreCards || !activeCardQuery || nextCardOffset === null) return;
 
     setIsLoadingMoreCards(true);
-    setError('');
+    updateSearchState((current) => ({ ...current, error: '' }));
     try {
       const page: PokemonCardSearchPage = await searchPokemonCards(activeCardQuery, nextCardOffset);
-      setCards((current) => [...current, ...page.cards]);
-      setNextCardOffset(page.nextOffset);
+      updateSearchState((current) => ({
+        ...current,
+        cards: [...current.cards, ...page.cards],
+        nextCardOffset: page.nextOffset,
+      }));
     } catch {
-      setError('Další karty se nepodařilo načíst. Zkus to prosím znovu.');
+      updateSearchState((current) => ({
+        ...current,
+        error: 'Další karty se nepodařilo načíst. Zkus to prosím znovu.',
+      }));
     } finally {
       setIsLoadingMoreCards(false);
     }
@@ -96,7 +106,10 @@ export default function Home() {
           <SearchForm
             search={search}
             isLoading={isLoading}
-            onSearchChange={setSearch}
+            onSearchChange={(value) => updateSearchState(
+              (current) => ({ ...current, search: value }),
+              false,
+            )}
             onSubmit={searchCards}
           />
         </div>

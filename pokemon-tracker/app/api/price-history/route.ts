@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { findMatchingJustTcgCard, normalizeJustTcgSearchName } from '@/lib/justtcg-card';
 import { findTcgplayerProductId } from '@/lib/tcgplayer-product';
+import { readJustTcgCache, writeJustTcgCache } from '@/lib/justtcg-cache';
 
 type TimeRange = '1M' | '3M' | '6M' | '1Y';
 
@@ -77,7 +78,14 @@ export async function GET(request: NextRequest) {
   }
 
   let payload: unknown;
-  let matchedCard: JustTcgCard | undefined;
+  const cacheValue = cardId
+    ? { cardId }
+    : { name: name ?? '', setName: setName ?? '', number: number ?? '', tcgplayerProductId };
+  let matchedCard: JustTcgCard | null | undefined = await readJustTcgCache<JustTcgCard>(
+    'price-history-card',
+    cacheValue,
+    24 * 60 * 60,
+  );
   const searchNames = normalizeJustTcgSearchName(name ?? '')
     .split(/\s+/)
     .filter((term) => term.length >= 3);
@@ -86,7 +94,7 @@ export async function GET(request: NextRequest) {
     : Array.from(new Set([normalizeJustTcgSearchName(name ?? ''), ...searchNames])).slice(0, 3);
 
   try {
-    for (const searchTerm of searchTerms) {
+    for (const searchTerm of matchedCard ? [] : searchTerms) {
       const url = new URL('https://api.justtcg.com/v1/cards');
       url.searchParams.set('game', 'pokemon');
       url.searchParams.set('condition', 'NM');
@@ -139,7 +147,10 @@ export async function GET(request: NextRequest) {
         ? cards.find((card) => String(card.tcgplayerId ?? '') === tcgplayerProductId)
           ?? findMatchingJustTcgCard(cards, name ?? '', setName ?? '', number ?? '')
         : findMatchingJustTcgCard(cards, name ?? '', setName ?? '', number ?? '');
-      if (matchedCard) break;
+      if (matchedCard) {
+        await writeJustTcgCache('price-history-card', cacheValue, matchedCard);
+        break;
+      }
     }
   } catch {
     console.error('JustTCG price history request failed.');

@@ -1,8 +1,10 @@
 import Image from 'next/image';
 import Link from 'next/link';
+import { BackToSearch } from '@/components/BackToSearch';
 import { GradedPrices } from '@/components/GradedPrices';
 import { PriceChart } from '@/components/PriceChart';
 import { CollectionAddButton } from '@/components/collection/CollectionAddButton';
+import { readJustTcgCache, writeJustTcgCache } from '@/lib/justtcg-cache';
 import type {
   PokemonCard as PokemonCardData,
   PokemonCardAttack,
@@ -100,6 +102,9 @@ async function loadJustTcgGameplay(cardId: string) {
   const apiKey = process.env.JUSTTCG_API_KEY?.trim();
   if (!apiKey) return undefined;
 
+  const cached = await readJustTcgCache<JustTcgGameplayFacts>('card-gameplay', { cardId }, 24 * 60 * 60);
+  if (cached) return cached;
+
   const url = new URL(`https://api.justtcg.com/v2/cards/${encodeURIComponent(cardId)}`);
   url.searchParams.set('include', 'gameplay');
   const response = await fetch(url, {
@@ -110,7 +115,9 @@ async function loadJustTcgGameplay(cardId: string) {
     throw new Error(`JustTCG gameplay lookup failed (${response.status}).`);
   }
 
-  return readJustTcgGameplay(await response.json());
+  const facts = readJustTcgGameplay(await response.json());
+  if (facts) await writeJustTcgCache('card-gameplay', { cardId }, facts);
+  return facts;
 }
 
 function applyJustTcgGameplay(card: PokemonCardData, facts: JustTcgGameplayFacts): PokemonCardData {
@@ -366,17 +373,17 @@ export default async function CardDetailPage({ params, searchParams }: PageProps
   return (
     <main className="min-h-screen bg-slate-950 px-4 py-8 text-white md:px-8">
       <div className="mx-auto max-w-6xl">
+        <div className="mb-4">
+          <Link href="/" className="text-sm font-medium text-yellow-400 hover:text-yellow-300">
+            ← Zpět na hlavní menu
+          </Link>
+        </div>
         <header className="mb-4">
           <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
             {card.name} #{card.number} — {card.set.name}
           </h1>
           <p className="mt-1 text-sm text-slate-400">{card.set.name}{card.rarity ? ` · ${card.rarity}` : ''}</p>
         </header>
-
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-md border border-sky-800 bg-sky-950/60 px-4 py-3 text-sm text-sky-100">
-          <p><span className="mr-2 font-bold">ⓘ</span>Ceny jsou uvedeny v USD. Dostupnost nabídek se může lišit.</p>
-          <span className="rounded border border-sky-700 px-3 py-1 text-xs font-semibold">Informace o cenách</span>
-        </div>
 
         <section className="grid items-start gap-5 lg:grid-cols-[minmax(220px,310px)_minmax(260px,1fr)_minmax(210px,270px)]">
           <div className="flex min-h-[300px] items-center justify-center rounded-md border border-slate-800 bg-slate-900 p-5">
@@ -534,7 +541,7 @@ export default async function CardDetailPage({ params, searchParams }: PageProps
         </section>
 
         <div className="mt-8 border-t border-slate-800 pt-4">
-          <Link href="/" className="text-sm font-medium text-yellow-400 hover:text-yellow-300">← Zpět na výsledky hledání</Link>
+          <BackToSearch />
         </div>
       </div>
     </main>

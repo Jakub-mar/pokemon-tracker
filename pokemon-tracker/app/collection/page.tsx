@@ -492,7 +492,15 @@ export default function CollectionPage() {
                 <p className={`mt-2 text-2xl font-black ${totals.change >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
                   {totals.hasComparableItems ? `${totals.change >= 0 ? '+' : ''}${formatCurrency(totals.change)}` : '—'}
                 </p>
-                <p className="mt-1 text-xs text-slate-500">Jen položky s oběma cenami</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {totals.hasComparableItems
+                    ? 'Jen položky s oběma cenami'
+                    : !items.length
+                      ? 'Přidej položku a zadej její pořizovací cenu.'
+                      : totals.investedValue === null
+                        ? 'Pro výpočet doplň pořizovací ceny přes Upravit u položek níže.'
+                        : 'Pro výpočet je potřeba aktuální i pořizovací cena u stejné položky.'}
+                </p>
               </article>
               <article className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
                 <p className="text-xs uppercase tracking-wider text-slate-400">Vlastní položky</p>

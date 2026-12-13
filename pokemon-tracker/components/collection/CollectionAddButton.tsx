@@ -34,7 +34,11 @@ export function CollectionAddButton(props: CollectionAddButtonProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [quantity, setQuantity] = useState('1');
   const [purchasePrice, setPurchasePrice] = useState('');
-  const [currentBoxPrice, setCurrentBoxPrice] = useState('');
+  const [currentBoxPrice, setCurrentBoxPrice] = useState(
+    props.type === 'box' && typeof props.box.marketPrice === 'number'
+      ? String(props.box.marketPrice)
+      : '',
+  );
   const [condition, setCondition] = useState('Near Mint');
   const cardVariants = props.type === 'card'
     ? Object.keys(props.card.tcgplayer?.prices ?? {}).filter((key) => key in variantLabels)
@@ -230,7 +234,11 @@ export function CollectionAddButton(props: CollectionAddButtonProps) {
                       placeholder="Neznámá"
                       className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-white focus:border-yellow-400 focus:outline-none"
                     />
-                    <span className="mt-1 block text-xs text-slate-500">Pro boxy katalog cenu neposkytuje.</span>
+                    <span className="mt-1 block text-xs text-slate-500">
+                      {props.box.marketPriceSource === 'TCGplayer'
+                        ? 'Cena načtená z TCGplayer; hodnotu lze upravit.'
+                        : 'Cena není dostupná z externího zdroje; lze zadat ručně.'}
+                    </span>
                   </label>
                 )}
 

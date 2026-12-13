@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readJustTcgCache, writeJustTcgCache } from '@/lib/justtcg-cache';
 
 type PriceChartingProduct = {
   id?: unknown;
@@ -140,6 +141,16 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Chybí název, edice nebo číslo karty.' }, { status: 400 });
   }
 
+  const cacheValue = { name, setName, number };
+  const cached = await readJustTcgCache<{ variants: unknown[] }>(
+    'pricecharting-loose',
+    cacheValue,
+    24 * 60 * 60,
+  );
+  if (cached) {
+    return NextResponse.json(cached);
+  }
+
   const token = process.env.PRICECHARTING_API_TOKEN;
   if (!token) {
     return NextResponse.json(
@@ -184,17 +195,22 @@ export async function GET(request: NextRequest) {
         label: 'Neohodnocená',
         price: parsePrice(product['loose-price']),
       },
-      ...priceFields.map(({ grade, field }) => ({
-        id: `${productId}-psa-${grade}`,
-        type: 'graded',
-        printing: 'Normal',
-        grade,
-        label: `PSA ${grade}`,
-        price: parsePrice(product[field]),
-      })),
+      ...priceFields.flatMap(({ grade, field }) => {
+        const price = parsePrice(product[field]);
+        return price === null ? [] : [{
+          id: `${productId}-psa-${grade}`,
+          type: 'graded',
+          printing: 'Normal',
+          grade,
+          label: `PSA ${grade}`,
+          price,
+        }];
+      }),
     ];
 
-    return NextResponse.json({ variants });
+    const payload = { variants };
+    await writeJustTcgCache('pricecharting-loose', cacheValue, payload);
+    return NextResponse.json(payload);
   } catch (error) {
     if (error instanceof PriceChartingRequestError) {
       return NextResponse.json({ error: error.message }, { status: error.status });

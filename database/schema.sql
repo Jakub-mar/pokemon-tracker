@@ -1,7 +1,8 @@
--- 1. Návrh databáze
+-- 1. Návrh databáze pro AI rozpoznávání a externí trhy
 -- Aplikace pro sledování cen Pokémon karet a boxů.
--- Databáze je navržena pro PostgreSQL a rozděluje data do 3 hlavních oblastí:
--- 1) karty a sady, 2) uživatelé a portfolio, 3) tržní ceny a PSA hodnocení.
+-- Databáze je navržena pro PostgreSQL a rozděluje data do 4 hlavních oblastí:
+-- 1) karty a sady, 2) uživatelé a portfolio, 3) tržní ceny a PSA hodnocení,
+-- 4) AI rozpoznávání karet a nabídky externích trhů.
 
 -- 2. Vytvoření databázových tabulek
 
@@ -54,12 +55,33 @@ CREATE TABLE app_users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     email TEXT NOT NULL UNIQUE,
     username TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
+    password_hash TEXT,
     display_name TEXT,
+    role TEXT NOT NULL DEFAULT 'user',
+    is_blocked BOOLEAN NOT NULL DEFAULT FALSE,
+    collection_data JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
-    CONSTRAINT app_users_email_valid CHECK (email ~* '^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$')
+    CONSTRAINT app_users_email_valid CHECK (email ~* '^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$'),
+    CONSTRAINT app_users_role_valid CHECK (role IN ('admin', 'user'))
 );
+
+CREATE TABLE auth_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_auth_sessions_user_id ON auth_sessions(user_id);
+
+CREATE TABLE justtcg_cache (
+    cache_key TEXT PRIMARY KEY,
+    payload JSONB NOT NULL,
+    fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_justtcg_cache_fetched_at ON justtcg_cache(fetched_at DESC);
 
 ALTER TABLE boxes
     ADD CONSTRAINT fk_boxes_user
@@ -131,6 +153,48 @@ CREATE TABLE transactions (
     CONSTRAINT transactions_fee_positive CHECK (fee >= 0)
 );
 
+-- 2.4 Tabulka pro AI rozpoznávání karet
+CREATE TABLE ai_recognitions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID REFERENCES app_users(id) ON DELETE SET NULL,
+    card_id UUID REFERENCES cards(id) ON DELETE SET NULL,
+    image_url TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    confidence NUMERIC(5,4),
+    result JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT ai_recognitions_confidence_valid
+        CHECK (confidence IS NULL OR (confidence BETWEEN 0 AND 1))
+);
+
+-- 2.5 Tabulky pro externí trhy
+CREATE TABLE external_markets (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL UNIQUE,
+    base_url TEXT,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE external_market_listings (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    card_id UUID NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    market_id UUID NOT NULL REFERENCES external_markets(id) ON DELETE CASCADE,
+    external_listing_id TEXT,
+    url TEXT,
+    variant TEXT NOT NULL DEFAULT 'normal',
+    condition TEXT,
+    price NUMERIC(10,2) NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT external_market_listings_variant_valid
+        CHECK (variant IN ('normal', 'holofoil', 'reverseHolofoil', '1stEditionHolofoil', 'unlimitedHolofoil')),
+    CONSTRAINT external_market_listings_price_positive
+        CHECK (price >= 0)
+);
+
 -- Indexy pro časté dotazy
 CREATE INDEX idx_cards_set_id ON cards(set_id);
 CREATE INDEX idx_cards_name ON cards(name);
@@ -141,6 +205,11 @@ CREATE INDEX idx_portfolio_card_id ON portfolio_items(card_id);
 CREATE INDEX idx_market_prices_card_id ON market_prices(card_id);
 CREATE INDEX idx_market_prices_recorded_at ON market_prices(recorded_at DESC);
 CREATE INDEX idx_transactions_user_id ON transactions(user_id);
+CREATE INDEX idx_ai_recognitions_user_id ON ai_recognitions(user_id);
+CREATE INDEX idx_ai_recognitions_card_id ON ai_recognitions(card_id);
+CREATE INDEX idx_external_market_listings_card_id ON external_market_listings(card_id);
+CREATE INDEX idx_external_market_listings_market_id ON external_market_listings(market_id);
+CREATE INDEX idx_external_market_listings_recorded_at ON external_market_listings(recorded_at DESC);
 
 -- Příklad dotazů, které budou appka používat:
 -- 1) Získání portfolio uživatele:

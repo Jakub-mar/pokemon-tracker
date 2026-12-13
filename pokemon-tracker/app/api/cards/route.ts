@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getBoxSetQuery } from '@/lib/box-api';
+import { readJustTcgCache, writeJustTcgCache } from '@/lib/justtcg-cache';
 import type { PokemonCard, TcgPlayerPriceMap } from '@/types/pokemon';
 
 function normalizeText(value: string) {
@@ -240,6 +241,14 @@ function mapJustTcgCard(card: JustTcgCardSummary, images: PokemonCard[]): Pokemo
 }
 
 async function searchJustTcgCards(parsedQuery: ParsedSearchQuery, apiKey: string, offset: number) {
+  const cacheValue = { name: parsedQuery.name, number: parsedQuery.number, offset };
+  const cached = await readJustTcgCache<{ cards: JustTcgSearchPayload['data']; hasMore: boolean }>(
+    'card-search',
+    cacheValue,
+    24 * 60 * 60,
+  );
+  if (cached) return cached;
+
   const url = new URL('https://api.justtcg.com/v1/cards');
   url.searchParams.set('game', 'pokemon');
   url.searchParams.set('condition', 'NM');
@@ -268,10 +277,12 @@ async function searchJustTcgCards(parsedQuery: ParsedSearchQuery, apiKey: string
   }
 
   const searchPayload = payload as JustTcgSearchPayload;
-  return {
+  const result = {
     cards: searchPayload.data,
     hasMore: searchPayload.meta?.hasMore === true,
   };
+  await writeJustTcgCache('card-search', cacheValue, result);
+  return result;
 }
 
 async function searchTcgDexCards(parsedQuery: ParsedSearchQuery) {

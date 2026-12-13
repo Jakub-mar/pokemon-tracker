@@ -12,6 +12,7 @@ import { toAppUser } from '@/lib/user-presenter';
 import type { CollectionItem, CardCondition, CollectionProduct } from '@/types/collection';
 import type { PokemonBox } from '@/types/box';
 import type { PokemonCard } from '@/types/pokemon';
+import { findTcgplayerBoxMarketPrice } from '@/lib/tcgplayer-product';
 
 const cardConditions: CardCondition[] = ['Mint', 'Near Mint', 'Excellent', 'Good', 'Played', 'Poor'];
 const priceVariants = ['normal', 'holofoil', 'reverseHolofoil', '1stEditionHolofoil', 'unlimitedHolofoil'] as const;
@@ -78,6 +79,7 @@ async function refreshMarketPrices(items: CollectionItem[]) {
   }
 
   const prices = new Map<string, { card: PokemonCard; price: number | null; updatedAt: string }>();
+  const boxPrices = new Map<string, { box: PokemonBox; price: number | null; updatedAt: string }>();
   const ids = [...cardIds];
   let warning: string | undefined;
 
@@ -122,7 +124,32 @@ async function refreshMarketPrices(items: CollectionItem[]) {
     }
   }
 
-  return { prices, warning };
+  for (const item of items) {
+    if (item.product.type !== 'box') continue;
+    try {
+      const setName = item.product.box.set?.name ?? item.product.box.name;
+      const externalPrice = await findTcgplayerBoxMarketPrice(item.product.box.name, setName);
+      if (externalPrice?.marketPrice === null) continue;
+      boxPrices.set(item.product.box.id, {
+        box: {
+          ...item.product.box,
+          marketPrice: externalPrice?.marketPrice ?? null,
+          marketPriceSource: externalPrice ? 'TCGplayer' : undefined,
+          marketPriceUrl: externalPrice
+            ? `https://www.tcgplayer.com/product/${externalPrice.productId}`
+            : undefined,
+          marketPriceUpdatedAt: new Date().toISOString(),
+        },
+        price: externalPrice?.marketPrice ?? null,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('Box market price refresh failed:', error);
+      warning = 'Aktuální ceny se nepodařilo načíst. Zobrazuji poslední uložené hodnoty.';
+    }
+  }
+
+  return { prices, boxPrices, warning };
 }
 
 export async function GET(request: Request) {
@@ -139,9 +166,9 @@ export async function GET(request: Request) {
       console.error('Collection item could not be loaded for editing:', error);
       return NextResponse.json({ error: 'Položku sbírky se nepodařilo načíst.' }, { status: 500 });
     }
-    const { prices, warning } = await refreshMarketPrices(items);
-    const updatedUser = prices.size
-      ? await updateCollectionMarketPrices(user.id, prices)
+    const { prices, boxPrices, warning } = await refreshMarketPrices(items);
+    const updatedUser = prices.size || boxPrices.size
+      ? await updateCollectionMarketPrices(user.id, prices, boxPrices)
       : user;
 
     return NextResponse.json({
@@ -192,7 +219,8 @@ export async function POST(request: Request) {
     }
 
     product = { type: 'box', box: body.box };
-    currentPrice = body.currentPrice;
+    currentPrice = body.currentPrice
+      ?? (typeof body.box.marketPrice === 'number' ? body.box.marketPrice : null);
   } else {
     return NextResponse.json({ error: 'Údaje o kartě nebo boxu nejsou platné.' }, { status: 400 });
   }
