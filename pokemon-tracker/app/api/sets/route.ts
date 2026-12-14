@@ -52,8 +52,15 @@ function getFallbackSets(query: string): PokemonSet[] {
 
 export async function GET(request: NextRequest) {
   const query = request.nextUrl.searchParams.get('query')?.trim();
+  const series = request.nextUrl.searchParams.get('series')?.trim();
 
   if (!query) {
+    if (series) {
+      const fallbackSeries = getFallbackSets(series).filter((set) =>
+        normalizeText(set.series ?? '').includes(normalizeText(series)),
+      );
+      return NextResponse.json(fallbackSeries);
+    }
     return NextResponse.json({ error: 'Chybí vyhledávaný set.' }, { status: 400 });
   }
 
@@ -89,9 +96,19 @@ export async function GET(request: NextRequest) {
         printedTotal: set.printedTotal,
         images: set.images,
       }))
-      .filter((set) => matchesSetQuery(set, query));
+      .filter((set) => matchesSetQuery(set, query))
+      .filter((set) => {
+        if (!series) return true;
+        return normalizeText(set.series ?? '').includes(normalizeText(series));
+      });
 
-    return NextResponse.json(sets.length ? sets : getFallbackSets(query));
+    if (sets.length) return NextResponse.json(sets);
+
+    const fallbackSets = getFallbackSets(query).filter((set) => {
+      if (!series) return true;
+      return normalizeText(set.series ?? '').includes(normalizeText(series));
+    });
+    return NextResponse.json(fallbackSets);
   } catch {
     return NextResponse.json(getFallbackSets(query), { status: 200 });
   }

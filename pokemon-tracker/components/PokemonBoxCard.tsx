@@ -36,7 +36,10 @@ export function PokemonBoxCard({ box }: PokemonBoxCardProps) {
         <div className="mt-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2">
           <p className="text-xs text-sky-300">Aktuální tržní cena</p>
           <p className="mt-1 text-lg font-bold text-white">
-            {new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(box.marketPrice)}
+            {new Intl.NumberFormat('cs-CZ', {
+              style: 'currency',
+              currency: box.marketPriceCurrency ?? 'USD',
+            }).format(box.marketPrice)}
           </p>
           {box.marketPriceUrl && (
             <a
@@ -45,7 +48,7 @@ export function PokemonBoxCard({ box }: PokemonBoxCardProps) {
               rel="noreferrer"
               className="mt-1 block text-xs text-sky-300 hover:text-sky-200"
             >
-              Zdroj: TCGplayer ↗
+              Zdroj: {box.marketPriceSource ?? 'externí API'} ↗
             </a>
           )}
         </div>

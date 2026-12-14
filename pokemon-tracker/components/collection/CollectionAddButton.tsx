@@ -49,6 +49,9 @@ export function CollectionAddButton(props: CollectionAddButtonProps) {
   const [isSaving, setIsSaving] = useState(false);
 
   const title = props.type === 'card' ? props.card.name : props.box.name;
+  const boxCurrency = props.type === 'box'
+    ? props.box.marketPriceCurrency ?? 'USD'
+    : 'USD';
   const image = props.type === 'card'
     ? props.card.images.small
     : props.box.images?.product ?? props.box.images?.logo;
@@ -224,7 +227,7 @@ export function CollectionAddButton(props: CollectionAddButtonProps) {
                   </>
                 ) : (
                   <label className="block text-sm font-medium text-slate-300">
-                    Aktuální tržní cena za kus ($)
+                    Aktuální tržní cena za kus ({boxCurrency})
                     <input
                       type="number"
                       min="0"
@@ -237,13 +240,15 @@ export function CollectionAddButton(props: CollectionAddButtonProps) {
                     <span className="mt-1 block text-xs text-slate-500">
                       {props.box.marketPriceSource === 'TCGplayer'
                         ? 'Cena načtená z TCGplayer; hodnotu lze upravit.'
+                        : props.box.marketPriceSource === 'TCGGO'
+                          ? 'Cena načtená z TCGGO; hodnotu lze upravit.'
                         : 'Cena není dostupná z externího zdroje; lze zadat ručně.'}
                     </span>
                   </label>
                 )}
 
                 <label className="block text-sm font-medium text-slate-300">
-                  Pořizovací cena za kus ($)
+                  Pořizovací cena za kus ({boxCurrency})
                   <input
                     type="number"
                     min="0"

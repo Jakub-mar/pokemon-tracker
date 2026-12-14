@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getBoxSetQuery } from '@/lib/box-api';
 import { readJustTcgCache, writeJustTcgCache } from '@/lib/justtcg-cache';
+import { parseTcgCardId } from '@/lib/pokemon-api';
 import type { PokemonCard, TcgPlayerPriceMap } from '@/types/pokemon';
 
 function normalizeText(value: string) {
   return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function normalizeTcgSetId(value: string) {
+  return normalizeText(value).replace(/^([a-z]+)0+(?=\d)/, '$1');
 }
 
 type ParsedSearchQuery = {
@@ -124,7 +129,7 @@ type JustTcgCardSummary = {
 
 type JustTcgSearchPayload = {
   data: JustTcgCardSummary[];
-  meta?: { hasMore?: unknown };
+  meta?: { hasMore?: unknown; total?: unknown };
 };
 
 const cardsPerPage = 20;
@@ -242,12 +247,21 @@ function mapJustTcgCard(card: JustTcgCardSummary, images: PokemonCard[]): Pokemo
 
 async function searchJustTcgCards(parsedQuery: ParsedSearchQuery, apiKey: string, offset: number) {
   const cacheValue = { name: parsedQuery.name, number: parsedQuery.number, offset };
-  const cached = await readJustTcgCache<{ cards: JustTcgSearchPayload['data']; hasMore: boolean }>(
-    'card-search',
+  const cached = await readJustTcgCache<{
+    cards: JustTcgSearchPayload['data'];
+    hasMore: boolean;
+    total?: number | null;
+  }>(
+    'card-search-v2',
     cacheValue,
     24 * 60 * 60,
   );
-  if (cached) return cached;
+  if (cached) {
+    return {
+      ...cached,
+      total: typeof cached.total === 'number' ? cached.total : null,
+    };
+  }
 
   const url = new URL('https://api.justtcg.com/v1/cards');
   url.searchParams.set('game', 'pokemon');
@@ -280,8 +294,14 @@ async function searchJustTcgCards(parsedQuery: ParsedSearchQuery, apiKey: string
   const result = {
     cards: searchPayload.data,
     hasMore: searchPayload.meta?.hasMore === true,
+    total:
+      typeof searchPayload.meta?.total === 'number'
+      && Number.isSafeInteger(searchPayload.meta.total)
+      && searchPayload.meta.total >= 0
+        ? searchPayload.meta.total
+        : null,
   };
-  await writeJustTcgCache('card-search', cacheValue, result);
+  await writeJustTcgCache('card-search-v2', cacheValue, result);
   return result;
 }
 
@@ -348,6 +368,44 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Neplatná stránka výsledků.' }, { status: 400 });
   }
 
+  const tcgCardId = parseTcgCardId(query);
+  if (tcgCardId) {
+    try {
+      const tcgDexCards = await searchTcgDexCards({
+        name: '',
+        number: tcgCardId.cardNumber,
+        denominator: '',
+        setCode: '',
+        setName: '',
+      });
+      const cards = tcgDexCards.filter((card) => {
+        const tcgDexId = card.tcgdexId ?? '';
+        const separatorIndex = tcgDexId.indexOf('-');
+        if (separatorIndex < 0) {
+          return false;
+        }
+
+        const setId = tcgDexId.slice(0, separatorIndex);
+        const cardNumber = tcgDexId.slice(separatorIndex + 1);
+        return normalizeTcgSetId(setId) === normalizeTcgSetId(tcgCardId.setCode)
+          && normalizeCardNumber(cardNumber) === normalizeCardNumber(tcgCardId.cardNumber);
+      });
+
+      return NextResponse.json({
+        cards,
+        hasMore: false,
+        nextOffset: null,
+        total: cards.length,
+      });
+    } catch (error) {
+      console.error('TCG ID card lookup failed:', error);
+      return NextResponse.json(
+        { error: 'Vyhledávání karty podle TCG ID se nepodařilo.' },
+        { status: 502 },
+      );
+    }
+  }
+
   const parsedQuery = parseSearchQuery(query);
   parsedQuery.name = getBoxSetQuery(parsedQuery.name);
   const { name, number } = parsedQuery;
@@ -365,10 +423,6 @@ export async function GET(request: NextRequest) {
 
   try {
     const justTcgResult = await searchJustTcgCards(parsedQuery, apiKey, offset);
-    if (!justTcgResult.cards.length) {
-      return NextResponse.json({ cards: [], hasMore: false, nextOffset: null });
-    }
-
     let imageCards: PokemonCard[] = [];
     try {
       imageCards = await searchTcgDexCards(parsedQuery);
@@ -376,7 +430,7 @@ export async function GET(request: NextRequest) {
       console.error('TCGdex card image lookup failed:', error);
     }
 
-    const cards = justTcgResult.cards
+    const justTcgCards = justTcgResult.cards
       .filter((card) => {
         const name = typeof card.name === 'string' ? card.name : '';
         const number = typeof card.number === 'string' ? card.number : '';
@@ -390,10 +444,35 @@ export async function GET(request: NextRequest) {
       })
       .map((card) => mapJustTcgCard(card, imageCards))
       .filter((card): card is PokemonCard => card !== undefined);
+    const matchedTcgDexIds = new Set(
+      justTcgCards.map((card) => card.tcgdexId).filter((id): id is string => Boolean(id)),
+    );
+    const supplementalStarCards = offset === 0
+      ? imageCards.filter((card) => (
+        /[☆★]/u.test(card.name)
+        && matchesQuery(card, parsedQuery)
+        && matchesSetQuery({
+          set: card.set.id,
+          set_name: card.set.name,
+        }, parsedQuery)
+        && !matchedTcgDexIds.has(card.id)
+        && !justTcgCards.some((existing) => (
+          normalizeText(existing.name) === normalizeText(card.name)
+          && normalizeCardNumber(existing.number) === normalizeCardNumber(card.number)
+          && normalizeText(existing.set.name) === normalizeText(card.set.name)
+        ))
+      ))
+      : [];
+    const cards = [...justTcgCards, ...supplementalStarCards];
+    const total = justTcgResult.total === null
+      ? null
+      : justTcgResult.total + supplementalStarCards.length;
+
     return NextResponse.json({
       cards,
       hasMore: justTcgResult.hasMore,
       nextOffset: justTcgResult.hasMore ? offset + cardsPerPage : null,
+      total,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Databázi karet se nepodařilo kontaktovat.';

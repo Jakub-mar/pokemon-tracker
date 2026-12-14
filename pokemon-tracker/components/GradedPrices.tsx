@@ -9,10 +9,16 @@ type GradedVariant = {
   grade: number | null;
   label: string;
   price: number | null;
+  source?: string;
+  currency?: string;
+  sampleSize?: number | null;
 };
 
 type GradedPricesResponse = {
   variants: GradedVariant[];
+  currency: string;
+  source: string;
+  warning?: string;
 };
 
 type UngradedPrice = {
@@ -26,8 +32,12 @@ function normalizePrinting(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-function formatCurrency(value: number) {
-  return `$${value.toFixed(2)}`;
+function formatCurrency(value: number, currency: string) {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency,
+    maximumFractionDigits: 2,
+  }).format(value);
 }
 
 function getErrorMessage(payload: unknown) {
@@ -44,22 +54,32 @@ function PriceTile({
   variant,
   fallbackPrice,
   fallbackSource,
+  fallbackCurrency,
 }: {
   title: string;
   variant?: GradedVariant;
   fallbackPrice?: number;
   fallbackSource?: string;
+  fallbackCurrency?: string;
 }) {
   const currentPrice = variant?.price ?? fallbackPrice ?? null;
+  const hasVariantPrice = variant?.price !== null && variant?.price !== undefined;
+  const currentSource = hasVariantPrice ? variant.source : fallbackSource ?? variant?.source;
+  const currency = hasVariantPrice ? variant.currency ?? 'USD' : fallbackCurrency ?? 'USD';
+  const sourceLabel = currentSource
+    ? `${currentSource}${hasVariantPrice && variant.sampleSize !== null && variant.sampleSize !== undefined
+      ? ` · n=${variant.sampleSize}`
+      : ''}`
+    : 'TCGGO';
 
   return (
     <article className="min-w-[150px] flex-1 rounded border border-slate-600 bg-slate-800 px-3 py-2">
       <h4 className="truncate text-sm font-bold text-slate-100" title={title}>{title}</h4>
       <p className={`mt-1 text-lg font-bold ${currentPrice !== null ? 'text-sky-400' : 'text-slate-500'}`}>
-        {currentPrice !== null ? formatCurrency(currentPrice) : '—'}
+        {currentPrice !== null ? formatCurrency(currentPrice, currency) : '—'}
       </p>
       <p className="mt-1 truncate text-[11px] text-slate-300">
-        {variant?.price !== null && variant?.price !== undefined ? 'PriceCharting' : fallbackSource ?? 'PriceCharting'}
+        {sourceLabel}
       </p>
     </article>
   );
@@ -69,20 +89,30 @@ export function GradedPrices({
   name,
   setName,
   number,
+  tcgId,
   ungradedPrices,
 }: {
   name: string;
   setName: string;
   number: string;
+  tcgId?: string;
   ungradedPrices: UngradedPrice[];
 }) {
   const [variants, setVariants] = useState<GradedVariant[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
+  const [source, setSource] = useState('TCGGO eBay prodané nabídky – medián');
+  const [currency, setCurrency] = useState('USD');
   const [selectedPrinting, setSelectedPrinting] = useState<string | null>(null);
   const [showMoreGrades, setShowMoreGrades] = useState(false);
 
-  const query = useMemo(() => new URLSearchParams({ name, set: setName, number }), [name, number, setName]);
+  const query = useMemo(() => new URLSearchParams({
+    name,
+    set: setName,
+    number,
+    tcgId: tcgId ?? '',
+  }), [name, number, setName, tcgId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -90,11 +120,19 @@ export function GradedPrices({
     async function loadPrices() {
       setLoading(true);
       setError(null);
+      setWarning(null);
+      setVariants([]);
+      setSource('TCGGO eBay prodané nabídky – medián');
+      setCurrency('USD');
       try {
         const response = await fetch(`/api/graded-prices?${query}`, { signal: controller.signal });
         const payload: unknown = await response.json();
         if (!response.ok) throw new Error(getErrorMessage(payload));
-        setVariants((payload as GradedPricesResponse).variants);
+        const prices = payload as GradedPricesResponse;
+        setVariants(prices.variants);
+        setSource(prices.source);
+        setCurrency(prices.currency);
+        setWarning(prices.warning ?? null);
       } catch (requestError) {
         if (controller.signal.aborted) return;
         setError(requestError instanceof Error ? requestError.message : 'Ceny hodnocení PSA se nepodařilo načíst.');
@@ -141,7 +179,7 @@ export function GradedPrices({
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700 px-4 py-3">
         <div>
           <h2 className="font-semibold text-slate-100">Ceny podle PSA hodnocení</h2>
-          <p className="mt-1 text-xs text-slate-400">Tržní ceny podle PriceCharting · USD</p>
+          <p className="mt-1 text-xs text-slate-400">{source} · {currency}</p>
         </div>
         {loading && <span className="text-xs text-slate-400" role="status">Načítám PSA ceny…</span>}
       </header>
@@ -166,7 +204,7 @@ export function GradedPrices({
             ))}
           </div>
           <p className="border-b border-slate-700 px-4 py-2 text-[11px] text-slate-400">
-            Volba varianty mění neohodnocenou cenu; PSA ceny PriceCharting uvádí pro kartu jako celek.
+            Volba varianty mění neohodnocenou cenu; mediány PSA z eBay jsou pro kartu jako celek.
           </p>
         </>
       )}
@@ -177,6 +215,7 @@ export function GradedPrices({
           variant={rawVariant}
           fallbackPrice={fallbackRawPrice}
           fallbackSource="TCGplayer"
+          fallbackCurrency="USD"
         />
         {visibleGrades.flatMap((grade) => {
           const matchingVariants = psaVariants.filter((variant) => variant.grade === grade);
@@ -194,6 +233,7 @@ export function GradedPrices({
             <PriceTile
               key={`missing-psa-${grade}`}
               title={`PSA ${grade}`}
+              fallbackSource="TCGGO eBay"
             />
           );
         })}
@@ -215,9 +255,14 @@ export function GradedPrices({
           PSA ceny nejsou dostupné: {error}
         </p>
       )}
+      {warning && (
+        <p className="border-t border-slate-700 px-4 py-2 text-xs text-amber-300">
+          Neohodnocenou cenu se nepodařilo načíst: {warning}
+        </p>
+      )}
       {!loading && !error && psaVariants.length === 0 && (
         <p className="border-t border-slate-700 px-4 py-2 text-xs text-slate-400">
-          PriceCharting zatím nemá pro tuto kartu dostupné ceny PSA.
+          TCGGO zatím nemá pro tuto kartu dostupné prodané nabídky PSA.
         </p>
       )}
     </section>

@@ -135,6 +135,7 @@ async function refreshMarketPrices(items: CollectionItem[]) {
           ...item.product.box,
           marketPrice: externalPrice?.marketPrice ?? null,
           marketPriceSource: externalPrice ? 'TCGplayer' : undefined,
+          marketPriceCurrency: externalPrice ? 'USD' : item.product.box.marketPriceCurrency,
           marketPriceUrl: externalPrice
             ? `https://www.tcgplayer.com/product/${externalPrice.productId}`
             : undefined,

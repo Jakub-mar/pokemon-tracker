@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { readJustTcgCache, writeJustTcgCache } from '@/lib/justtcg-cache';
+import { searchTcggoPsaPrices, TcggoCardApiError } from '@/lib/tcggo-card';
 
 type PriceChartingProduct = {
   id?: unknown;
@@ -19,14 +20,6 @@ class PriceChartingRequestError extends Error {
     super(message);
   }
 }
-
-const priceFields = [
-  { grade: 7, field: 'grade-7-price' },
-  { grade: 8, field: 'grade-8-price' },
-  { grade: 9, field: 'grade-9-price' },
-  { grade: 9.5, field: 'grade-9.5-price' },
-  { grade: 10, field: 'grade-10-price' },
-];
 
 function asString(value: unknown) {
   return typeof value === 'string' ? value : '';
@@ -136,14 +129,20 @@ export async function GET(request: NextRequest) {
   const name = searchParams.get('name')?.trim();
   const setName = searchParams.get('set')?.trim();
   const number = searchParams.get('number')?.trim();
+  const tcgId = searchParams.get('tcgId')?.trim() ?? '';
 
   if (!name || !setName || !number) {
     return NextResponse.json({ error: 'Chybí název, edice nebo číslo karty.' }, { status: 400 });
   }
 
-  const cacheValue = { name, setName, number };
-  const cached = await readJustTcgCache<{ variants: unknown[] }>(
-    'pricecharting-loose',
+  const cacheValue = { name, setName, number, tcgId };
+  const cached = await readJustTcgCache<{
+    variants: unknown[];
+    currency: string;
+    source: string;
+    warning?: string;
+  }>(
+    'tcggo-graded-prices',
     cacheValue,
     24 * 60 * 60,
   );
@@ -151,72 +150,88 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(cached);
   }
 
-  const token = process.env.PRICECHARTING_API_TOKEN;
-  if (!token) {
-    return NextResponse.json(
-      { error: 'Na serveru není nastavený PRICECHARTING_API_TOKEN. Přidej svůj PriceCharting API token do .env.local a restartuj aplikaci.' },
-      { status: 503 },
-    );
-  }
-
   try {
-    const query = `${name} #${number} ${setName}`;
-    let matchedProduct = findMatchingProduct(
-      await searchProducts(query, token),
-      name,
-      setName,
-      number,
-    );
+    const tcggoPrices = await searchTcggoPsaPrices({ tcgId, name, setName, number });
+    const variants: Array<{
+      id: string;
+      type: 'raw' | 'graded';
+      printing: string;
+      grade: number | null;
+      label: string;
+      price: number | null;
+      source: string;
+      currency: string;
+      sampleSize: number | null;
+    }> = tcggoPrices.grades.map(({ grade, price, sampleSize }) => ({
+      id: `${tcgId || `${name}-${number}`}-tcggo-psa-${grade}`,
+      type: 'graded',
+      printing: 'Normal',
+      grade,
+      label: `PSA ${grade}`,
+      price,
+      source: 'TCGGO eBay',
+      currency: tcggoPrices.currency,
+      sampleSize,
+    }));
 
-    if (!matchedProduct) {
-      matchedProduct = findMatchingProduct(
-        await searchProducts(`${name} #${number}`, token),
-        name,
-        setName,
-        number,
-      );
+    let warning: string | undefined;
+    const token = process.env.PRICECHARTING_API_TOKEN?.trim();
+    if (token) {
+      try {
+        const query = `${name} #${number} ${setName}`;
+        let matchedProduct = findMatchingProduct(
+          await searchProducts(query, token),
+          name,
+          setName,
+          number,
+        );
+
+        if (!matchedProduct) {
+          matchedProduct = findMatchingProduct(
+            await searchProducts(`${name} #${number}`, token),
+            name,
+            setName,
+            number,
+          );
+        }
+
+        const productId = asString(matchedProduct?.id);
+        if (productId) {
+          const product = await priceChartingRequest('product', { id: productId }, token) as PriceChartingProduct;
+          variants.unshift({
+            id: `${productId}-raw`,
+            type: 'raw',
+            printing: 'Normal',
+            grade: null,
+            label: 'Neohodnocená',
+            price: parsePrice(product['loose-price']),
+            source: 'PriceCharting',
+            currency: 'USD',
+            sampleSize: null,
+          });
+        }
+      } catch (error) {
+        warning = error instanceof PriceChartingRequestError
+          ? error.message
+          : 'Neohodnocenou cenu z PriceCharting se nepodařilo načíst.';
+        console.error('PriceCharting raw price lookup failed:', error);
+      }
     }
 
-    const productId = asString(matchedProduct?.id);
-    if (!productId) {
-      return NextResponse.json(
-        { error: 'PriceCharting nenašlo přesnou shodu karty, edice a čísla.' },
-        { status: 404 },
-      );
-    }
-
-    const product = await priceChartingRequest('product', { id: productId }, token) as PriceChartingProduct;
-    const variants = [
-      {
-        id: `${productId}-raw`,
-        type: 'raw',
-        printing: 'Normal',
-        grade: null,
-        label: 'Neohodnocená',
-        price: parsePrice(product['loose-price']),
-      },
-      ...priceFields.flatMap(({ grade, field }) => {
-        const price = parsePrice(product[field]);
-        return price === null ? [] : [{
-          id: `${productId}-psa-${grade}`,
-          type: 'graded',
-          printing: 'Normal',
-          grade,
-          label: `PSA ${grade}`,
-          price,
-        }];
-      }),
-    ];
-
-    const payload = { variants };
-    await writeJustTcgCache('pricecharting-loose', cacheValue, payload);
+    const payload = {
+      variants,
+      currency: tcggoPrices.currency,
+      source: 'TCGGO eBay prodané nabídky – medián',
+      warning,
+    };
+    await writeJustTcgCache('tcggo-graded-prices', cacheValue, payload);
     return NextResponse.json(payload);
   } catch (error) {
-    if (error instanceof PriceChartingRequestError) {
+    if (error instanceof TcggoCardApiError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
 
-    console.error('PriceCharting graded price lookup failed.');
-    return NextResponse.json({ error: 'Ceny z PriceCharting se nepodařilo načíst.' }, { status: 502 });
+    console.error('TCGGO graded price lookup failed:', error);
+    return NextResponse.json({ error: 'Ceny PSA z TCGGO se nepodařilo načíst.' }, { status: 502 });
   }
 }

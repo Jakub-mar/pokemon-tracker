@@ -25,7 +25,8 @@ export type PokemonBox = {
     product?: string;
   };
   marketPrice?: number | null;
-  marketPriceSource?: 'TCGplayer';
+  marketPriceSource?: 'TCGplayer' | 'TCGGO';
+  marketPriceCurrency?: string;
   marketPriceUrl?: string;
   marketPriceUpdatedAt?: string;
 };

@@ -37,7 +37,17 @@ export type PokemonCardSearchPage = {
   cards: PokemonCard[];
   hasMore: boolean;
   nextOffset: number | null;
+  total: number | null;
 };
+
+export function parseTcgCardId(value: string) {
+  const match = /^([a-z0-9]+)-([a-z0-9]*\d[a-z0-9]*)$/i.exec(value.trim());
+  if (!match) {
+    return null;
+  }
+
+  return { setCode: match[1], cardNumber: match[2] };
+}
 
 export async function searchPokemonCards(query: string, offset = 0): Promise<PokemonCardSearchPage> {
   const params = new URLSearchParams({ query, offset: String(offset) });
@@ -57,6 +67,8 @@ export async function searchPokemonCards(query: string, offset = 0): Promise<Pok
     || typeof result.hasMore !== 'boolean'
     || !('nextOffset' in result)
     || (result.nextOffset !== null && typeof result.nextOffset !== 'number')
+    || !('total' in result)
+    || (result.total !== null && typeof result.total !== 'number')
   ) {
     throw new Error('Vyhledávání vrátilo neplatné výsledky.');
   }

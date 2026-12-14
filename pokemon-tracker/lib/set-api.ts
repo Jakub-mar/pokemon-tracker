@@ -1,7 +1,9 @@
 import type { PokemonSet } from '@/types/box';
 
-export async function searchPokemonSets(query: string): Promise<PokemonSet[]> {
-  const response = await fetch(`/api/sets?query=${encodeURIComponent(query)}`);
+export async function searchPokemonSets(query: string, series = ''): Promise<PokemonSet[]> {
+  const params = new URLSearchParams({ query });
+  if (series.trim()) params.set('series', series.trim());
+  const response = await fetch(`/api/sets?${params}`);
 
   if (!response.ok) {
     throw new Error('Vyhledávání setů se nepodařilo.');

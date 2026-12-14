@@ -457,6 +457,7 @@ export default async function CardDetailPage({ params, searchParams }: PageProps
             name={card.name}
             setName={card.set.name}
             number={card.number}
+            tcgId={tcgdexCardId}
             ungradedPrices={ungradedPrices}
           />
         </div>

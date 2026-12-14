@@ -2,6 +2,17 @@ import type { PokemonBox } from '@/types/box';
 
 const boxProductTerms = /\b(?:elite trainer box|etb|booster box|booster|collection box|collection|boxes|box)\b/g;
 
+function isPokemonBox(value: unknown): value is PokemonBox {
+  return typeof value === 'object'
+    && value !== null
+    && 'id' in value
+    && typeof value.id === 'string'
+    && 'name' in value
+    && typeof value.name === 'string'
+    && 'type' in value
+    && (value.type === 'box' || value.type === 'booster-box');
+}
+
 export function getBoxSetQuery(query: string) {
   return query.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(boxProductTerms, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -71,13 +82,19 @@ const boosterBoxFallbacks: PokemonBox[] = [
 
 export async function searchPokemonBoxes(query: string): Promise<PokemonBox[]> {
   const response = await fetch(`/api/boxes?query=${encodeURIComponent(query)}`);
+  const result: unknown = await response.json();
 
   if (!response.ok) {
-    throw new Error('Vyhledávání boxů se nepodařilo.');
+    const errorMessage = typeof result === 'object'
+      && result !== null
+      && 'error' in result
+      && typeof result.error === 'string'
+      ? result.error
+      : 'Vyhledávání boxů se nepodařilo.';
+    throw new Error(errorMessage);
   }
 
-  const boxes = await response.json();
-  return Array.isArray(boxes) ? boxes : [];
+  return Array.isArray(result) ? result.filter(isPokemonBox) : [];
 }
 
 export function getFallbackBoxes(query: string): PokemonBox[] {
